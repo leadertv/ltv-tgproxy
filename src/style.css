@@ -154,7 +154,11 @@ dialog h2{padding-right:22px;line-height:1.3;margin-bottom:16px}
 .full{margin-top:18px;width:100%}
 .version,.bank{padding:14px;margin-top:15px;background:var(--field);border-radius:10px}
 .bank strong{font-size:20px;letter-spacing:1px}
+.version{flex-wrap:wrap}
+.version>div{flex:1 1 11rem;min-width:0;overflow-wrap:anywhere}
 .version b{font-size:15px}
+.version button{flex:none;max-width:100%;padding-block:7px;white-space:normal;overflow-wrap:anywhere}
+.version button span{min-width:0}
 .about,.center{text-align:center;overflow-wrap:anywhere}.about{margin:9px auto 15px}
 .about h3{margin:8px 0;font-size:23px;letter-spacing:-.5px}
 .about h1{font-size:28px}
@@ -217,7 +221,7 @@ textarea{width:100%;resize:vertical;min-height:125px;padding:12px}
   .bar .add{font-size:13px;padding:0 7px;gap:3px}.search input{font-size:13px}
   dialog{padding:20px 15px}.tabs button{padding:0 5px;font-size:12px}
   .setting{font-size:14px;gap:8px}.setting select,.setting input:not([type=checkbox]){width:48%}
-  .version{flex-wrap:wrap}.version button{width:100%}.providerForm{flex-wrap:wrap}
+  .version button{width:100%}.providerForm{flex-wrap:wrap}
   .providerForm input:first-child{width:100%}.provider .icon{width:27px}
   .bank strong{font-size:17px}.btns{gap:8px}
 }

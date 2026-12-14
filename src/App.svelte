@@ -162,8 +162,9 @@
     catch(e){updateText=String(e)}finally{looking=false}
   }
   async function install(){
-    await write();installing=true;updateText='Загрузка с GitHub…';
-    try{await invoke('install_update',{expected:upgrade});if(mobile)updateText='Выбери APK на странице релиза'}
+    if(installing||running||!upgrade)return;
+    installing=true;updateText='Загрузка с GitHub…';
+    try{await write();await invoke('install_update',{expected:upgrade});if(mobile)updateText='Выбери APK на странице релиза'}
     catch(e){updateText=String(e)}finally{installing=false}
   }
   onMount(()=>{
@@ -174,6 +175,9 @@
         if(native){
           off.push(await listen<[number,{link:string;ms:number|null;country:string}]>('checked',e=>result(e.payload)));
           off.push(await listen<number>('download',e=>updateText='Загрузка · '+e.payload+'%'));
+          off.push(await listen<[number,number]>('update-retry',({payload:[n,total]})=>{
+            if(installing||looking)updateText=`Повторное подключение к GitHub · попытка ${n} из ${total}`;
+          }));
           if(win){
             if(s.system)await frame(true);
             await win.setTheme(s.theme==='dark'?'dark':'light');
@@ -320,9 +324,14 @@
       <label class="setting">Автообновление списка<select bind:value={s.interval}><option value={0}>Выключено</option>{#each [15,30,60,120] as n}<option value={n}>{n} мин</option>{/each}</select></label>
       <label class="toggle setting">Звук по окончании проверки<input type="checkbox" bind:checked={s.sound}/></label>
       <label class="toggle setting">Искать новые версии на GitHub при запуске<input type="checkbox" bind:checked={s.updates}/></label>
-      <div class="row version"><div><b>LTV TGProxy v{version}</b><small>{updateText||'Обновления из GitHub Releases'}</small></div>
-        {#if upgrade}<button class="primary" disabled={running||installing} on:click={install}><Download size={16}/>{mobile?'Скачать APK':'Обновить и перезапустить'}</button>
-        {:else}<button class="soft" disabled={looking} on:click={checkUpdates}><RefreshCw size={15}/>Проверить обновления</button>{/if}
+      <div class="row version">
+        <div>
+          <b>LTV TGProxy v{version}</b>
+          <small role="status">{updateText||'Обновления из GitHub Releases'}</small>
+          {#if upgrade&&running}<small>Для обновления останови проверку прокси или дождись её окончания.</small>{/if}
+        </div>
+        {#if upgrade}<button class="primary" disabled={running||installing} on:click={install}><Download size={16}/><span>{mobile?'Скачать APK':'Обновить и перезапустить'}</span></button>
+        {:else}<button class="soft" disabled={looking} on:click={checkUpdates}><RefreshCw size={15}/><span>Проверить обновления</span></button>{/if}
       </div>
     {:else if tab===1}
       <label class="setting">Показывать<select bind:value={s.mode} on:change={e=>{s.only=e.currentTarget.value!=='all';place=''}}><option value="best">Лучшие</option><option value="recent">Последние найденные</option><option value="working">Все рабочие</option><option value="all">Все найденные</option></select></label>

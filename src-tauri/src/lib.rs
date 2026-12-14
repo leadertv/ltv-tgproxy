@@ -92,9 +92,13 @@ fn external(app: tauri::AppHandle, target: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn check_update() -> Result<Option<String>, String> {
+async fn check_update(_app: tauri::AppHandle) -> Result<Option<String>, String> {
     #[cfg(windows)]
-    return tauri::async_runtime::spawn_blocking(update::check)
+    return tauri::async_runtime::spawn_blocking(move || {
+        update::check(&|attempt, total| {
+            let _ = _app.emit("update-retry", (attempt, total));
+        })
+    })
         .await
         .map_err(|e| e.to_string())?;
     #[cfg(not(windows))]
@@ -138,9 +142,11 @@ async fn install_update(app: tauri::AppHandle, expected: String) -> Result<(), S
         }
         let a = app.clone();
         let result = tauri::async_runtime::spawn_blocking(move || {
-            update::install(&expected, |n| {
-                let _ = a.emit("download", n);
-            })
+            update::install(
+                &expected,
+                |n| { let _ = a.emit("download", n); },
+                &|attempt, total| { let _ = a.emit("update-retry", (attempt, total)); },
+            )
         })
         .await
         .map_err(|e| e.to_string())

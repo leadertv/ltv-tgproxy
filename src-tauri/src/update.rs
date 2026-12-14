@@ -3,7 +3,7 @@ use semver::Version;
 use serde::Deserialize;
 use std::{
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, Write},
     path::Path,
     process::Command,
     time::Duration,
@@ -29,29 +29,75 @@ struct Release {
     assets: Vec<Asset>,
 }
 
-fn get(url: &str, seconds: u64) -> Result<impl Read, String> {
+const ATTEMPTS: u8 = 3;
+type RetryNotice<'a> = &'a dyn Fn(u8, u8);
+
+enum RequestError {
+    Temporary,
+    Stop(&'static str),
+}
+
+fn retry<T>(
+    notify: RetryNotice<'_>,
+    mut operation: impl FnMut() -> Result<T, RequestError>,
+) -> Result<T, String> {
+    for attempt in 1..=ATTEMPTS {
+        match operation() {
+            Ok(value) => return Ok(value),
+            Err(RequestError::Stop(message)) => return Err(message.into()),
+            Err(RequestError::Temporary) if attempt == ATTEMPTS => break,
+            Err(RequestError::Temporary) => {
+                notify(attempt + 1, ATTEMPTS);
+                std::thread::sleep(Duration::from_millis(500 * u64::from(attempt)));
+            }
+        }
+    }
+    Err(NETWORK.into())
+}
+
+fn request_error(error: ureq::Error) -> RequestError {
+    use ureq::Error::*;
+    match error {
+        StatusCode(403 | 429) => {
+            RequestError::Stop("GitHub ограничил число запросов. Попробуй позже.")
+        }
+        StatusCode(404) => RequestError::Stop("Выпуск пока недоступен на GitHub."),
+        StatusCode(408 | 500 | 502..=504)
+        | Io(_)
+        | Timeout(_)
+        | HostNotFound
+        | ConnectionFailed
+        | BodyStalled => RequestError::Temporary,
+        _ => RequestError::Stop(NETWORK),
+    }
+}
+
+fn get(url: &str, seconds: u64) -> Result<impl Read, RequestError> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .user_agent(concat!("LTV-TGProxy/", env!("CARGO_PKG_VERSION")))
         .https_only(true)
         .timeout_connect(Some(Duration::from_secs(8)))
+        .timeout_per_read(Some(Duration::from_secs(15)))
+        .timeout_recv_response(Some(Duration::from_secs(15)))
         .timeout_global(Some(Duration::from_secs(seconds)))
         .build()
         .into();
-    let response = agent.get(url).call().map_err(|e| match e {
-        ureq::Error::StatusCode(403 | 429) => "GitHub ограничил число запросов. Попробуй позже.",
-        ureq::Error::StatusCode(404) => "Выпуск пока недоступен на GitHub.",
-        _ => NETWORK,
-    })?;
+    let response = agent.get(url).call().map_err(request_error)?;
     Ok(response.into_body().into_reader())
 }
 
-fn latest(repo: &str) -> Result<Release, String> {
-    let reader = get(
-        &format!("https://api.github.com/repos/{repo}/releases/latest"),
-        18,
-    )?;
-    let release: Release = serde_json::from_reader(reader.take(2 * 1024 * 1024))
-        .map_err(|_| "GitHub вернул неполные данные о выпуске.")?;
+fn latest(notify: RetryNotice<'_>) -> Result<Release, String> {
+    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
+    let release: Release = retry(notify, || {
+        let reader = get(&url, 18)?;
+        serde_json::from_reader(reader.take(2 * 1024 * 1024)).map_err(|e| {
+            if e.is_io() || e.is_eof() {
+                RequestError::Temporary
+            } else {
+                RequestError::Stop("GitHub вернул некорректные данные о выпуске.")
+            }
+        })
+    })?;
     if release.draft || release.prerelease {
         return Err("Стабильная версия пока недоступна.".into());
     }
@@ -86,8 +132,8 @@ fn asset_size(release: &Release, name: &str) -> Result<u64, String> {
         .ok_or_else(|| INVALID.into())
 }
 
-pub fn check() -> Result<Option<String>, String> {
-    let release = latest(REPO)?;
+pub fn check(notify: RetryNotice<'_>) -> Result<Option<String>, String> {
+    let release = latest(notify)?;
     let version = app_version(&release.tag_name)?;
     if version <= Version::parse(env!("CARGO_PKG_VERSION")).unwrap() {
         return Ok(None);
@@ -111,33 +157,62 @@ fn verify(name: &str, sha: &[u8], sig: &[u8]) -> Result<(), String> {
         .map_err(|_| "Подпись обновления не прошла проверку. Файлы программы не изменены.".into())
 }
 
-fn fetch(version: &Version, size: u64, dest: &Path, progress: impl Fn(u8)) -> Result<(), String> {
+fn fetch(
+    version: &Version,
+    size: u64,
+    dest: &Path,
+    progress: impl Fn(u8),
+    notify: RetryNotice<'_>,
+) -> Result<(), String> {
     let name = asset_name(version);
     let url = format!("https://github.com/{REPO}/releases/download/v{version}/{name}");
-    let mut sig = Vec::new();
-    get(&format!("{url}.sig"), 18)?
-        .take(65)
-        .read_to_end(&mut sig)
-        .map_err(|_| NETWORK)?;
+    let sig = retry(notify, || {
+        let mut bytes = Vec::new();
+        get(&format!("{url}.sig"), 18)?
+            .take(65)
+            .read_to_end(&mut bytes)
+            .map_err(|_| RequestError::Temporary)?;
+        Ok(bytes)
+    })?;
     if sig.len() != 64 {
         return Err(INVALID.into());
     }
-    let mut input = get(&url, 900)?;
     let mut file = File::create_new(dest).map_err(|_| DISK)?;
+    let sha = retry(notify, || {
+        let input = get(&url, 900)?;
+        download(input, &mut file, size, &progress)
+    })?;
+    file.sync_all().map_err(|_| DISK)?;
+    verify(&name, sha.as_ref(), &sig)
+}
+
+fn download(
+    mut input: impl Read,
+    file: &mut File,
+    size: u64,
+    progress: impl Fn(u8),
+) -> Result<digest::Digest, RequestError> {
+    // A disconnected transfer may have left a partial ZIP. Reuse only the open handle.
+    file.set_len(0)
+        .and_then(|_| file.rewind())
+        .map_err(|_| RequestError::Stop(DISK))?;
     let mut hash = digest::Context::new(&digest::SHA256);
     let mut total = 0;
     let mut last = 0;
     let mut buffer = vec![0; 128 * 1024];
     loop {
-        let n = input.read(&mut buffer).map_err(|_| NETWORK)?;
+        let n = input
+            .read(&mut buffer)
+            .map_err(|_| RequestError::Temporary)?;
         if n == 0 {
             break;
         }
         total += n as u64;
         if total > size {
-            return Err(INVALID.into());
+            return Err(RequestError::Stop(INVALID));
         }
-        file.write_all(&buffer[..n]).map_err(|_| DISK)?;
+        file.write_all(&buffer[..n])
+            .map_err(|_| RequestError::Stop(DISK))?;
         hash.update(&buffer[..n]);
         let percent = (total * 100 / size) as u8;
         if percent != last {
@@ -146,10 +221,9 @@ fn fetch(version: &Version, size: u64, dest: &Path, progress: impl Fn(u8)) -> Re
         }
     }
     if total != size {
-        return Err(NETWORK.into());
+        return Err(RequestError::Temporary);
     }
-    file.sync_all().map_err(|_| DISK)?;
-    verify(&name, hash.finish().as_ref(), &sig)
+    Ok(hash.finish())
 }
 
 fn extract(zip_path: &Path, stage: &Path) -> Result<(), String> {
@@ -168,8 +242,12 @@ fn extract(zip_path: &Path, stage: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn install(expected: &str, progress: impl Fn(u8)) -> Result<(), String> {
-    let release = latest(REPO)?;
+pub fn install(
+    expected: &str,
+    progress: impl Fn(u8),
+    notify: RetryNotice<'_>,
+) -> Result<(), String> {
+    let release = latest(notify)?;
     let version = app_version(&release.tag_name)?;
     if version.to_string() != expected
         || version <= Version::parse(env!("CARGO_PKG_VERSION")).unwrap()
@@ -185,7 +263,7 @@ pub fn install(expected: &str, progress: impl Fn(u8)) -> Result<(), String> {
         .map_err(|_| DISK)?;
     let archive = temp.path().join("package.zip");
     let stage = temp.path().join("new.exe");
-    fetch(&version, size, &archive, progress)?;
+    fetch(&version, size, &archive, progress, notify)?;
     extract(&archive, &stage)?;
     let backup = temp.path().join("backup.exe");
     fs::copy(&exe, &backup).map_err(|_| DISK)?;
@@ -213,6 +291,62 @@ pub fn install(expected: &str, progress: impl Fn(u8)) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn interrupted_zip_restarts_cleanly() {
+        let mut file = tempfile::tempfile().unwrap();
+        let mut attempt = 0;
+        let sha = retry(&|n, limit| assert_eq!((n, limit), (2, 3)), || {
+            attempt += 1;
+            let bytes: &[u8] = if attempt == 1 { b"old" } else { b"final" };
+            download(bytes, &mut file, 5, |_| {})
+        })
+        .unwrap();
+        assert_eq!(attempt, 2);
+        assert_eq!(
+            sha.as_ref(),
+            digest::digest(&digest::SHA256, b"final").as_ref()
+        );
+        file.rewind().unwrap();
+        let mut data = Vec::new();
+        file.read_to_end(&mut data).unwrap();
+        assert_eq!(data, b"final");
+    }
+
+    #[test]
+    fn only_temporary_errors_retry_and_attempts_are_bounded() {
+        let mut calls = 0;
+        let result = retry::<()>(&|_, _| {}, || {
+            calls += 1;
+            Err(request_error(ureq::Error::StatusCode(503)))
+        });
+        assert_eq!(calls, ATTEMPTS);
+        assert_eq!(result.unwrap_err(), NETWORK);
+        for code in [403, 404, 429] {
+            assert!(retry::<()>(&|_, _| panic!("Unexpected retry"), || {
+                Err(request_error(ureq::Error::StatusCode(code)))
+            })
+            .is_err());
+        }
+        let mut file = tempfile::tempfile().unwrap();
+        let result = retry(&|_, _| panic!("Unexpected retry"), || {
+            download(&b"oversize"[..], &mut file, 4, |_| {})
+        });
+        assert_eq!(result.unwrap_err(), INVALID);
+    }
+
+    #[test]
+    #[ignore = "Downloads the latest public Windows ZIP and verifies its signature without installing it"]
+    fn published_update() {
+        let notice = |n, total| eprintln!("GitHub attempt {n}/{total}");
+        let release = latest(&notice).unwrap();
+        let version = app_version(&release.tag_name).unwrap();
+        let size = asset_size(&release, &asset_name(&version)).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("package.zip");
+        fetch(&version, size, &path, |_| {}, &notice).unwrap();
+        extract(&path, &dir.path().join("app.exe")).unwrap();
+        eprintln!("Verified v{version} ({size} bytes)");
+    }
     #[test]
     fn integrity() {
         assert!(app_version("v0.2.0").is_ok());
