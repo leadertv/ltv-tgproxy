@@ -1,5 +1,6 @@
 * text=auto eol=lf
 *.woff2 binary
 *.ico binary
+*.bmp binary
 *.png binary
 *.txt text eol=crlf

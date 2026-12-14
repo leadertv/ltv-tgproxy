@@ -197,11 +197,7 @@
 <header class:custom data-tauri-drag-region={custom?'deep':undefined}>
   <div class="head">
     <button class="brand" title="Открыть leadertv.ru" on:click={()=>go('site')}>
-      <span class="brand-mark" aria-hidden="true">
-        <svg viewBox="0 0 40 36" width="36" height="32">
-          <path fill="currentColor" d="M3 5h20l13 11.2a2.3 2.3 0 0 1 0 3.6L23 31H3l6-9h9l-3.5 5L28 18 14.5 9l3.5 5H9z"/>
-        </svg>
-      </span>
+      <img class="brand-mark" src="/mark.svg" alt="" width="36" height="36" draggable="false"/>
       <span>LTV <em>TGProxy</em></span>
     </button>
     <nav>
@@ -361,7 +357,7 @@
       <button class="soft" disabled={testing||running} on:click={()=>trySources(s.sources)}><RefreshCw size={15}/>Проверить все</button></div>
     {:else}
       <div class="about">
-        <img src="/mark.svg" alt="" width="58"/><h1>LTV <em>TGProxy</em></h1>
+        <img src="/mark.svg" alt="" width="58" height="58" draggable="false"/><h1>LTV <em>TGProxy</em></h1>
         <p>Опять ничего не работает? Сейчас посмотрим.</p>
         <small>Версия {version} · LeadER TV</small>
       </div>
