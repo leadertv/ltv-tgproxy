@@ -20,7 +20,7 @@
   let dialog:HTMLDialogElement,current:Row,filter='',place='',sort='ping',desc=false;
   let toast='',warning='',input='',srcInput='',srcName='',draft='',format='https',qr='',qrData='';
   let running=false,fetching=false,run=0,done=0,total=0,stopped=false,started=0,visible=100;
-  let upgrade='',updateText='',installing=false,looking=false,testing=false,closing=false;
+  let upgrade='',updateText='',installing=false,looking=false,testing=false;
   let notice:ReturnType<typeof setTimeout>,lastAuto=0;
   let pending=new Map<string,Row>();
   $: theme=themes[s.theme];
@@ -53,7 +53,7 @@
   }
   async function exit(){
     if(installing)return;
-    await write();if(s.tray)await win?.hide();else{closing=true;await win?.close()}
+    await write();if(s.tray)await win?.hide();else await win?.destroy()
   }
   async function go(target:string){try{await invoke('external',{target})}catch(e){tell(e)}}
   async function copy(value:string){
@@ -178,7 +178,7 @@
             if(s.system)await frame(true);
             await win.setTheme(s.theme==='dark'?'dark':'light');
             off.push(await win.onResized(async()=>{maximized=await win!.isMaximized()}));
-            off.push(await win.onCloseRequested(e=>{if(!closing){e.preventDefault();exit()}}));
+            off.push(await win.onCloseRequested(e=>{e.preventDefault();exit()}));
           }
         }
         ready=true;lastAuto=Date.now();

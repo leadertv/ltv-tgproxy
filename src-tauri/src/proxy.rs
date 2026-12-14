@@ -301,7 +301,7 @@ async fn download(url: &str) -> Result<Vec<Proxy>, String> {
             .resolve(host, addr)
             .connect_timeout(Duration::from_secs(6))
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent("LTV-TGProxy/0.1")
+            .user_agent(concat!("LTV-TGProxy/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|_| "Ошибка HTTP")?;
         let mut r = client
