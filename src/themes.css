@@ -1,0 +1,97 @@
+:root {
+  color-scheme: dark;
+  --bg: #101113;
+  --header: #121315;
+  --panel: #191a1d;
+  --surface2: #202125;
+  --field: #121316;
+  --border: #303135;
+  --control-border: #393a42;
+  --hover-border: #555761;
+  --text: #f7f7f8;
+  --muted: #a9aaaf;
+  --dim: #989ba3;
+  --logo: #ed3645;
+  --accent: #fa454b;
+  --red: #d92d39;
+  --active: var(--text);
+  --line: var(--accent);
+  --focus: #fc6672;
+  --hover: #ffffff0d;
+  --selected: #f6f6f8;
+  --selected-text: #16171b;
+  --toggle: #494b53;
+  --disabled: #832732;
+  --disabled-text: #ecc5ca;
+  --green: #73d8a4;
+  --warn: #ffc06d;
+  --error: #ffb1b8;
+  --error-bg: #331c22;
+  --error-border: #6f3039;
+  --shadow: 0 12px 40px #0005;
+  --backdrop: #06070aac;
+  --landscape: radial-gradient(ellipse at 32% 4%,#56202918,transparent 42%);
+  --speck: #eeefff24;
+}
+
+:root[data-theme="light"], :root[data-theme="cute"] {
+  color-scheme: light;
+  --bg: #f7f7f8;
+  --header: #fff;
+  --panel: #fff;
+  --surface2: #eeeef0;
+  --field: #f7f7f8;
+  --border: #d8d9dd;
+  --control-border: var(--border);
+  --hover-border: #989ba3;
+  --text: #191a1e;
+  --muted: #535762;
+  --dim: #656972;
+  --accent: #cc2230;
+  --red: #c92531;
+  --focus: var(--accent);
+  --hover: var(--surface2);
+  --selected: #fff;
+  --selected-text: var(--accent);
+  --toggle: #9297a1;
+  --disabled: #f5d9dc;
+  --disabled-text: #8d3740;
+  --green: #197448;
+  --warn: #895011;
+  --error: #a52230;
+  --error-bg: #fff1f2;
+  --error-border: #edb9c1;
+  --shadow: 0 12px 36px #16162218;
+  --backdrop: #191a1e55;
+  --landscape: none;
+  --speck: #37394713;
+}
+
+:root[data-theme="cute"] {
+  --bg: #fbf5fa;
+  --header: #fffafd;
+  --panel: #fffcfe;
+  --surface2: #f3e8f1;
+  --field: #fffafd;
+  --border: #dccada;
+  --hover-border: #b7dce9;
+  --text: #302333;
+  --muted: #625366;
+  --dim: #6c5a70;
+  --logo: #aa417f;
+  --accent: #9c356f;
+  --red: #99336d;
+  --active: #21617b;
+  --line: #56c4e7;
+  --focus: #327993;
+  --hover: #f0f9fc;
+  --selected: #d3eff9;
+  --selected-text: var(--active);
+  --toggle: #a690a5;
+  --disabled: #f1d9e8;
+  --disabled-text: #884069;
+  --shadow: 0 10px 32px #633f651a;
+  --backdrop: #42223855;
+  --landscape: linear-gradient(110deg,#f8e9f2,#fffcfe 49%,#e8f5fa);
+  --speck: #9c356f1a;
+}

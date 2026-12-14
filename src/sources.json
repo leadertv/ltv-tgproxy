@@ -1,0 +1,6 @@
+[
+  {"name":"Shablin","url":"https://raw.githubusercontent.com/shablin/mtproto-proxy/main/data/valid_proxy.json","enabled":true},
+  {"name":"0xRadikal","url":"https://raw.githubusercontent.com/0xRadikal/Free-Telegram-Proxy/main/top100.txt","enabled":true},
+  {"name":"TGMTProxy","url":"https://tgmtproxy.github.io/mtproxy/proxies.json","enabled":true},
+  {"name":"SoliSpirit","url":"https://raw.githubusercontent.com/SoliSpirit/mtproto/master/all_proxies.txt","enabled":true}
+]

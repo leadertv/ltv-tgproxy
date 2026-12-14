@@ -1,0 +1,46 @@
+[package]
+name = "ltv-tgproxy"
+version = "0.1.0"
+edition = "2021"
+description = "LTV TGProxy"
+authors = ["LeadER TV"]
+
+[lib]
+name = "ltv_tgproxy_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+serde = {version="1", features= ["derive"] }
+serde_json = "1"
+tokio = {version="1",features= ["rt-multi-thread", "time", "net", "macros"] }
+futures-util = "0.3"
+reqwest = {version="0.12", default-features=false, features= ["rustls-tls", "stream"] }
+url = "2"
+regex = "1"
+base64 = "0.22"
+hex = "0.4"
+ferogram-connect = {version="=0.6.8",features= ["socks5"] }
+
+rusqlite = {version="0.37", features= ["bundled"] }
+ring = "0.17"
+semver = "1"
+
+[target.'cfg(windows)'.dependencies]
+zip = { version = "6", default-features = false, features = ["deflate"] }
+tempfile = "3"
+self-replace = "1"
+ureq = {version="3", default-features=false, features= ["rustls"] }
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+strip = true
+opt-level = 2
