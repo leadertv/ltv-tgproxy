@@ -193,8 +193,11 @@
 <header class:custom data-tauri-drag-region={custom?'deep':undefined}>
   <div class="head">
     <button class="brand" title="Открыть leadertv.ru" on:click={()=>go('site')}>
-      <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="1" y="1" width="46" height="46" rx="12" fill="var(--logo)"/>
-      <path fill="white" d="M5 10h16l12 10-10 10-4-4 5-5-8-6 2 4H11zM5 38l6-9h6l6 5 15-14-4-4h8v9l-3-3-16 16z"/></svg>
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 40 36" width="36" height="32">
+          <path fill="currentColor" d="M3 5h20l13 11.2a2.3 2.3 0 0 1 0 3.6L23 31H3l6-9h9l-3.5 5L28 18 14.5 9l3.5 5H9z"/>
+        </svg>
+      </span>
       <span>LTV <em>TGProxy</em></span>
     </button>
     <nav>
