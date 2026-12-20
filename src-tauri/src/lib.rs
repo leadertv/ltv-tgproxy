@@ -1,45 +1,30 @@
 mod check;
+mod device;
 mod proxy;
+mod vault;
 #[cfg(windows)]
 mod update;
 
 use futures_util::{stream, StreamExt};
-use rusqlite::{Connection, OptionalExtension};
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Mutex,
-};
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Emitter, Manager};
 use tauri_plugin_opener::OpenerExt;
 
-struct Db(Mutex<Connection>);
 struct Jobs(tokio::sync::watch::Sender<u32>);
 static INSTALLING: AtomicBool = AtomicBool::new(false);
 
 #[tauri::command]
-fn load_state(db: tauri::State<Db>) -> Result<Option<String>, String> {
-    db.0.lock()
-        .unwrap()
-        .query_row("SELECT data FROM state WHERE id=1", [], |row| row.get(0))
-        .optional()
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-fn save_state(db: tauri::State<Db>, data: String) -> Result<(), String> {
-    if data.len() > 32 * 1024 * 1024 {
-        return Err("Слишком большой список".into());
-    }
-    db.0.lock()
-        .unwrap()
-        .execute("INSERT OR REPLACE INTO state(id,data) VALUES(1,?1)", [data])
-        .map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-#[tauri::command]
 fn cancel(jobs: tauri::State<Jobs>) {
     jobs.0.send_modify(|v| *v = v.wrapping_add(1))
+}
+
+#[tauri::command]
+async fn source(url: String, jobs: tauri::State<'_, Jobs>) -> Result<Vec<proxy::Proxy>, String> {
+    let mut stop = jobs.0.subscribe();
+    tokio::select! {
+        _ = stop.changed() => Err("Загрузка отменена".into()),
+        result = proxy::source(url) => result,
+    }
 }
 
 #[tauri::command]
@@ -175,14 +160,18 @@ fn show(app: &tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    #[cfg(windows)]
+    update::wait_for_previous();
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)));
+    builder
         .plugin(tauri_plugin_dialog::init()).plugin(tauri_plugin_fs::init()).plugin(tauri_plugin_opener::init())
         .setup(|app|{
             let dir=app.path().app_local_data_dir()?;
             std::fs::create_dir_all(&dir)?;
-            let conn=Connection::open(dir.join("tgproxy.sqlite3"))?;
-            conn.execute_batch("PRAGMA secure_delete=ON; CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY,data TEXT NOT NULL)")?;
-            app.manage(Db(Mutex::new(conn)));
+            let conn=rusqlite::Connection::open(dir.join("tgproxy.sqlite3"))?;
+            app.manage(vault::Db::new(conn)?);
             app.manage(Jobs(tokio::sync::watch::channel(0).0));
             #[cfg(windows)]
             {
@@ -195,6 +184,10 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![load_state,save_state,cancel,scan,external,check_update,install_update,proxy::parse_text,proxy::source])
+        .invoke_handler(tauri::generate_handler![
+            vault::load_state, vault::save_state, vault::export_backup, vault::import_backup,
+            vault::validate_favorites, cancel, scan, external, check_update, install_update,
+            proxy::parse_text, source
+        ])
         .run(tauri::generate_context!()).expect("LTV TGProxy");
 }

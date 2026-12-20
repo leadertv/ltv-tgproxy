@@ -7,6 +7,13 @@ if (!(Test-Path "$android/app/build.gradle.kts")) {
     node $cli android init --ci --skip-targets-install
     if($LASTEXITCODE){throw 'Android initialization failed'}
 }
+# Tauri caches the absolute Node path at init, even across Node upgrades.
+$nodePath = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
+Get-ChildItem "$android/buildSrc/src" -Recurse -Filter BuildTask.kt | ForEach-Object {
+    $task = [IO.File]::ReadAllText($_.FullName)
+    $updated = $task -replace 'val executable = """[A-Za-z]:\\[^"\r\n]*\\node(?:\.exe)?"""', ('val executable = """' + $nodePath.Replace('$','$$') + '"""')
+    if ($updated -cne $task) { [IO.File]::WriteAllText($_.FullName, $updated) }
+}
 # Use the stable API 36 package on the build host.
 $gradle="$android/app/build.gradle.kts"
 (Get-Content $gradle -Raw).Replace('Sdk = 37','Sdk = 36').TrimEnd() | Set-Content $gradle -Encoding utf8

@@ -242,6 +242,27 @@ fn extract(zip_path: &Path, stage: &Path) -> Result<(), String> {
     Ok(())
 }
 
+// The updater spawns the replacement before exiting. Wait for its process to
+// release the single-instance lock before initializing the new Tauri window.
+pub fn wait_for_previous() {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},
+    };
+    let Some(pid) = std::env::args_os().nth(1).and_then(|s| {
+        s.to_str()?.strip_prefix("--after-update=")?.parse::<u32>().ok()
+    }) else { return };
+    if pid == std::process::id() { return; }
+    // SYNCHRONIZE only, no access to the other process's memory.
+    unsafe {
+        let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if !process.is_null() {
+            WaitForSingleObject(process, 30_000);
+            CloseHandle(process);
+        }
+    }
+}
+
 pub fn install(
     expected: &str,
     progress: impl Fn(u8),
@@ -268,7 +289,8 @@ pub fn install(
     let backup = temp.path().join("backup.exe");
     fs::copy(&exe, &backup).map_err(|_| DISK)?;
     if self_replace::self_replace(&stage).is_err()
-        || Command::new(&exe).current_dir(root).spawn().is_err()
+        || Command::new(&exe).current_dir(root)
+            .arg(format!("--after-update={}", std::process::id())).spawn().is_err()
     {
         if !exe.exists()
             || !fs::read(&exe)

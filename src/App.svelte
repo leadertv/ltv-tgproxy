@@ -8,7 +8,10 @@
     Activity,Server,Wifi,Database,SlidersHorizontal,Upload,ChevronRight,
     Info,Clock3,HeartHandshake,ExternalLink,ArrowRight,RotateCcw} from '@lucide/svelte';
   import Status from './Status.svelte';
-  import {defaults,merge,record,rate,candidates,fastest,available,region,when,linkFor,type ProxyInfo,type Row,type Provider} from './model';
+  import BackupPanel from './Backup.svelte';
+  import {defaults,merge,addManual,previousWithEdits,withDefaults,MAX_SCAN,MAX_SOURCES,
+    record,rate,candidates,fastest,available,region,when,linkFor,sourceStats,ageLabel,lastCheck,
+    type ProxyInfo,type Row,type Provider,type Group,type State} from './model';
   import {win,native,mobile,persist,restore,readList,saveFile} from './bridge';
   import {version} from '../package.json';
   const card=(import.meta.env.VITE_DONATION_CARD||'0000000000000000').replace(/\D/g,'');
@@ -21,13 +24,16 @@
   let toast='',warning='',input='',srcInput='',srcName='',draft='',format='https',qr='',qrData='';
   let running=false,fetching=false,run=0,done=0,total=0,stopped=false,started=0,visible=100;
   let upgrade='',updateText='',installing=false,looking=false,testing=false;
+  let now=Date.now(),backupBusy=false;
   let notice:ReturnType<typeof setTimeout>,lastAuto=0;
   let pending=new Map<string,Row>();
+  let previous:Row[]|undefined;
+  let renderTimer:ReturnType<typeof setTimeout>|undefined;
   $: theme=themes[s.theme];
   $: document.documentElement.dataset.theme=s.theme;
   $: custom=win&&!s.system;
   $: favorites=s.rows.filter(r=>r.favorite);
-  $: base=favs?favorites:candidates(s,s.rows);
+  $: base=favs?favorites:fetching?[]:candidates(s,s.rows);
   $: matching=base.filter(r=>(!place||r.country===place)&&(!filter||[r.name,r.host+':'+r.port,r.kind,region(r.country),r.origin].join(' ').toLowerCase().includes(filter.toLowerCase().trim())));
   $: live=matching.filter(r=>available(s,r)).sort(fastest);
   $: best=live[0];
@@ -38,28 +44,48 @@
     const x=sort==='ping'?fastest(a,b):sort==='country'?region(a.country).localeCompare(region(b.country)):sort==='server'?a.host.localeCompare(b.host):sort==='stability'?rate(b)-rate(a):b.first-a.first;
     return desc?-x:x;
   });
+  $: recheck=(rows.length?rows:matching).slice(0,MAX_SCAN);
+  $: oldest=lastCheck(recheck);
   $: if(modal==='qr'&&current)renderQR(linkFor(current,format));
   function tell(v:unknown){toast=String(v);clearTimeout(notice);notice=setTimeout(()=>toast='',3800)}
-  function write(){if(ready)return persist(s).catch(()=>{warning='Не удалось сохранить данные на устройстве.'})}
+  function write(){
+    if(!ready)return;
+    const snapshot=previous?{...s,rows:previousWithEdits(previous,s.rows)}:s;
+    return persist(snapshot).catch(()=>{warning='Не удалось сохранить данные на устройстве.'});
+  }
   function page(f:boolean){favs=f;place='';filter='';visible=100}
   function order(k:string){desc=sort===k?!desc:false;sort=k}
   function open(which:string){modal=which;if(!dialog.open)dialog.showModal();dialog.scrollTop=0;tick().then(()=>dialog.querySelector<HTMLButtonElement>('.close')?.focus())}
   function settings(n=0){tab=n;open('settings')}
-  function close(){if(installing)return;dialog.close();modal='';write()}
+  function close(){if(installing||backupBusy)return;dialog.close();modal='';write()}
+  async function finishBackup(next?:State){
+    if(next){
+      try{await persist(next)}catch{throw Error('Не удалось сохранить профиль. Настройки не изменены.')}
+      s=next;page(false);lastAuto=Date.now();warning='';
+      if(win){
+        try{await win.setDecorations(s.system);await win.setTheme(s.theme==='dark'?'dark':'light')}
+        catch{warning='Перезапусти приложение, чтобы применить оформление.'}
+      }
+    }
+    backupBusy=false;settings();tell(next?'Настройки и избранное восстановлены':'Резервная копия сохранена')
+  }
   function cycle(){s.theme=s.theme==='dark'?'light':s.theme==='light'?'cute':'dark';win?.setTheme(s.theme==='dark'?'dark':'light').catch(tell);write()}
   async function frame(enabled:boolean){
     if(!win)return;
     try{await win.setDecorations(enabled);s.system=enabled;write()}catch{tell('Не удалось изменить рамку окна')}
   }
   async function exit(){
-    if(installing)return;
+    if(installing||backupBusy)return;
     await write();if(s.tray)await win?.hide();else await win?.destroy()
   }
   async function go(target:string){try{await invoke('external',{target})}catch(e){tell(e)}}
   async function copy(value:string){
     try{await navigator.clipboard.writeText(value);tell('Скопировано')}catch{tell('Нет доступа к буферу обмена')}
   }
-  function star(r:Row){r.favorite=!r.favorite;s.rows=s.rows;write()}
+  function pruneFavorites(){
+    s.rows=previous?s.rows:s.rows.filter(r=>!r.favoriteOnly||r.favorite);
+  }
+  function star(r:Row){r.favorite=!r.favorite;pruneFavorites();write()}
   function edit(r:Row){current=r;draft=r.name;open('details')}
   function changeName(){current.name=draft.trim();s.rows=s.rows;close()}
   function removeManual(){s.rows=s.rows.filter(r=>r!==current);close()}
@@ -78,7 +104,7 @@
   async function add(){
     try{
       const items=await invoke<ProxyInfo[]>('parse_text',{text:input});
-      s.rows=merge(s.rows,[{origin:'Вручную',items,manual:true}],Date.now());
+      s.rows=addManual(s.rows,items,Date.now());
       const links=new Set(items.map(p=>p.link));
       const added=s.rows.filter(r=>links.has(r.link));
       if(favs){added.forEach(r=>r.favorite=true);s.rows=s.rows}
@@ -92,7 +118,7 @@
       if(u.hostname==='t.me'&&/^\/[\w]+\/?$/.test(u.pathname))u.pathname='/s'+u.pathname;
       if(u.hostname==='github.com'&&u.pathname.includes('/blob/')){u.hostname='raw.githubusercontent.com';u.pathname=u.pathname.replace('/blob/','/')}
       if(s.sources.some(p=>p.url===u.href))return tell('Источник уже добавлен');
-      if(s.sources.length>=24)return tell('Лимит источников · 24');
+      if(s.sources.length>=MAX_SOURCES)return tell('Лимит источников · '+MAX_SOURCES);
       s.sources=[{name:srcName.trim()||u.hostname,url:u.href,enabled:true},...s.sources];srcInput='';srcName='';write();
     }catch{tell('Введи адрес источника с https://')}
   }
@@ -101,58 +127,89 @@
     try{
       const items=await invoke<ProxyInfo[]>('source',{url:p.url});
       p.count=items.length;p.status='';return {items,origin:p.name}
-    }catch(e){p.status=String(e);return {items:[] as ProxyInfo[],origin:p.name}}
+    }catch(e){delete p.count;p.status=String(e);return {items:[] as ProxyInfo[],origin:p.name}}
     finally{s.sources=s.sources}
   }
   async function providers(list:Provider[]){
     testing=true;
     const groups=[];
     try{for(let i=0;i<list.length&&!stopped;i+=4)groups.push(...await Promise.all(list.slice(i,i+4).map(download)))}
-    finally{testing=false;write()}
+    finally{testing=false}
     return groups;
   }
-  async function trySources(list:Provider[]){stopped=false;await providers(list)}
+  async function trySources(list:Provider[]){stopped=false;await providers(list);write()}
   async function stop(){
     stopped=true;
-    if(!fetching)await invoke('cancel').catch(tell);
+    await invoke('cancel').catch(tell);
+  }
+  function flushRows(){
+    clearTimeout(renderTimer);renderTimer=undefined;
+    s.rows=s.rows;pending=pending;done=total-pending.size;
   }
   function result([id,r]:[number,{link:string;ms:number|null;country:string}]){
-    const row=pending.get(r.link);if(id!==run||!row)return;
+    const row=pending.get(r.link);if(id!==run||!row||stopped)return;
     pending.delete(r.link);
-    record(row,r.ms,r.country,Date.now());done++;s.rows=s.rows;
-    if(done%60===0)write()
+    record(row,r.ms,r.country,Date.now());
+    if(!renderTimer)renderTimer=setTimeout(flushRows,100);
   }
   async function measure(list:Row[]){
     pending=new Map(list.map(r=>[r.link,r]));run++;
-    await invoke('scan',{run,links:[...pending.keys()],parallel:s.parallel,seconds:s.timeout,retries:s.retries});
-    await tick()
+    try{
+      await invoke('scan',{run,links:[...pending.keys()],parallel:s.parallel,seconds:s.timeout,retries:s.retries});
+    }finally{flushRows()}
   }
-  async function start(subset?:Row[]){
-    if(running||testing||!ready||!native)return;
+  async function start(subset?:Row[],repeat=false){
+    if(running||testing||installing||backupBusy||!ready||!native)return;
+    const full=!subset&&!favs;
+    const enabled=s.sources.filter(p=>p.enabled);
+    if(full&&!enabled.length&&!s.rows.some(r=>r.manual)){
+      warning='Нет включённых источников. Включи хотя бы один или добавь ссылки вручную.';return;
+    }
+    if(full||repeat){clearTimeout(notice);toast=''}
     running=true;stopped=false;done=0;total=0;warning='';started=Date.now();lastAuto=started;
     try{
       let list=subset;
-      if(!list&&!favs){
-        fetching=true;
-        const groups=await providers(s.sources.filter(p=>p.enabled));
+      let groups:Group[]=[];
+      if(full){
+        fetching=true;visible=100;place='';
+        groups=await providers(enabled);
         if(stopped)return;
-        if(groups.some(g=>g.items.length)){
-          s.rows=merge(s.rows,groups,started);s.refreshed=started;
-        }else warning=s.rows.length?'Источники недоступны. Проверяю сохранённые прокси.':'Нет данных. Проверь источники или добавь ссылки вручную.';
-        list=candidates(s,s.rows);
+        const failed=groups.filter(g=>!g.items.length).length;
+        if(enabled.length&&failed===enabled.length){
+          warning='Не удалось получить ссылки.'+(s.rows.length?' Показан сохранённый список.':' Проверь источники.');return;
+        }
+        if(failed)warning='Не ответили источники · '+failed+' из '+enabled.length;
+        const preview=merge(s.rows,groups,started);
+        list=candidates(s,preview);
+        if(!list.length){warning='Нет ссылок выбранного типа. Список не изменён.';return}
+        previous=s.rows;
+        s.rows=preview;
       }
       fetching=false;
-      list=(list||favorites).slice(0,4000);
+      list=(list||favorites).slice(0,MAX_SCAN);
       if(!list.length){if(!warning)tell('Нет конфигураций для проверки');return}
       total=list.length;
       await measure(list);
-      if(!stopped&&!subset&&!favs){
+      if(!stopped&&full){
         const top=list.filter(r=>r.checked>=started&&available(s,r)).sort(fastest).slice(0,5);
         if(top.length){total+=top.length;await measure(top)}
+        if(!stopped){
+          const at=Date.now();
+          const stats=sourceStats(groups,list,at);
+          enabled.forEach((p,i)=>{if(stats[i].found)p.stats=stats[i]});
+          s.sources=s.sources;
+          previous=undefined;pruneFavorites();s.refreshed=at;
+        }
       }
+      if(!stopped&&repeat)tell('Перепроверено · '+done+' из '+total+' · ответили '+list.filter(r=>r.checked>=started&&r.ms!==null).length);
       if(!stopped&&s.sound){const ctx=new AudioContext(),osc=ctx.createOscillator(),gain=ctx.createGain();gain.gain.value=.045;osc.connect(gain);gain.connect(ctx.destination);osc.start();osc.stop(ctx.currentTime+.14);osc.onended=()=>ctx.close()}
     }catch(e){tell(e)}finally{
-      running=false;fetching=false;pending.clear();lastAuto=Date.now();write()
+      if(previous){
+        s.rows=previousWithEdits(previous,s.rows);previous=undefined;
+        if(!stopped)warning='Проверку не удалось завершить. Список не изменён.';
+      }
+      if(stopped&&full)tell('Проверка остановлена. Список не изменён.');
+      running=false;fetching=false;pending.clear();now=lastAuto=Date.now();write()
     }
   }
   async function checkUpdates(){
@@ -190,8 +247,8 @@
         if(native&&s.onStart)start();
       }catch(e){warning='Ошибка запуска · '+String(e)}
     })();
-    const timer=setInterval(()=>{if(!running&&s.interval&&Date.now()-lastAuto>=s.interval*60000&&!favs&&!modal)start()},15000);
-    return ()=>{clearInterval(timer);off.forEach(f=>f())}
+    const timer=setInterval(()=>{now=Date.now();if(!running&&s.interval&&now-lastAuto>=s.interval*60000&&!favs&&!modal)start()},15000);
+    return ()=>{clearInterval(timer);clearTimeout(renderTimer);off.forEach(f=>f())}
   });
 </script>
 <header class:custom data-tauri-drag-region={custom?'deep':undefined}>
@@ -245,11 +302,23 @@
   </div>
   {#if warning}<div class="warn">{warning} <button on:click={()=>settings(2)}>Источники <ChevronRight size={14}/></button></div>{/if}
   <div class="bar row">
-    <h2>{favs?'Избранное':'Список прокси'} <small>{rows.length}</small></h2>
+    <div class="list-title">
+      <h2>{favs?'Избранное':'Список прокси'} <small>{rows.length}</small></h2>
+      {#if !running&&recheck.length}
+        <span class="age" class:stale={!oldest||now-oldest>=3600000} title={oldest?'Самая ранняя проверка в списке · '+when(oldest):'В списке есть непроверенные прокси'}>
+          <Clock3 size={14}/>{oldest?'Проверка · '+ageLabel(oldest,now):ageLabel(oldest,now)}
+        </span>
+      {/if}
+    </div>
     <div class="spacer"></div>
     {#if running}
       <span class="progress"><RefreshCw class="spin" size={14}/>{fetching?'Сбор ссылок…':'Проверено '+done+' из '+total}</span>
     {:else if !favs}
+      {#if recheck.length}
+        <button class="source recheck" disabled={testing||!ready||installing}
+          title={rows.length?'Проверить текущий список с учётом фильтров без загрузки источников':'Повторить проверку найденных прокси без загрузки источников'}
+          on:click={()=>start(recheck,true)}><Activity size={16}/>Перепроверить · {recheck.length}</button>
+      {/if}
       <button class="source" on:click={()=>settings(2)}><Database size={15}/>Источники · {s.sources.filter(p=>p.enabled).length}</button>
     {:else}
       <button class="source" disabled={!favorites.length} on:click={exportList}><Download size={16}/>Экспорт</button>
@@ -302,11 +371,11 @@
   <div class="caption"><Info size={14}/> При проверке владелец прокси видит твой IP. Используй источники, которым доверяешь.</div>
 </main>
 <footer class="wrap"><button on:click={()=>settings(3)}>LTV TGProxy v{version}</button><span class="spacer"></span>
-  {#if s.refreshed}<span><Clock3 size={13}/> Список обновлён в {when(s.refreshed)}</span>{/if}
+  {#if s.refreshed&&!fetching&&!previous}<span><Clock3 size={13}/> Список обновлён · {when(s.refreshed)}</span>{/if}
   <button on:click={()=>go('site')}><Globe size={14}/> leadertv.ru</button></footer>
 </div>
 <dialog bind:this={dialog} class:wide={modal==='settings'} on:cancel|preventDefault={close} aria-label="LTV TGProxy">
-  <button class="icon close" title="Закрыть" aria-label="Закрыть" disabled={installing} on:click={close}><X size={20}/></button>
+  <button class="icon close" title="Закрыть" aria-label="Закрыть" disabled={installing||backupBusy} on:click={close}><X size={20}/></button>
   {#if modal==='settings'}
     <h2>Настройки</h2>
     <div class="tabs">{#each tabs as t,i}<button class:chosen={tab===i} on:click={()=>tab=i}>{t}</button>{/each}</div>
@@ -316,10 +385,14 @@
         <label class="toggle setting"><span>Стандартная рамка Windows<small>Системный заголовок и кнопки окна</small></span><input type="checkbox" checked={s.system} on:change={()=>frame(!s.system)}/></label>
         <label class="toggle setting"><span>Сворачивать в трей<small>Закрытие окна тоже скроет его в трее</small></span><input type="checkbox" bind:checked={s.tray}/></label>
       {/if}
-      <label class="toggle setting">Обновлять список при запуске<input type="checkbox" bind:checked={s.onStart}/></label>
+      <label class="toggle setting"><span>Обновлять список при запуске<small>Если выключено, откроется сохранённый список</small></span><input type="checkbox" bind:checked={s.onStart}/></label>
       <label class="setting">Автообновление списка<select bind:value={s.interval}><option value={0}>Выключено</option>{#each [15,30,60,120] as n}<option value={n}>{n} мин</option>{/each}</select></label>
       <label class="toggle setting">Звук по окончании проверки<input type="checkbox" bind:checked={s.sound}/></label>
       <label class="toggle setting">Искать новые версии на GitHub при запуске<input type="checkbox" bind:checked={s.updates}/></label>
+      <div class="setting backup-entry">
+        <span>Резервная копия<small>Настройки, источники и избранное под паролем</small></span>
+        <button class="soft" disabled={!ready||running||testing||installing} on:click={()=>open('backup')}><Database size={15}/>Управление</button>
+      </div>
       <div class="row version">
         <div>
           <b>LTV TGProxy v{version}</b>
@@ -339,7 +412,8 @@
       <label class="setting">Максимальный пинг<select bind:value={s.maximum}><option value={0}>Без ограничения</option>{#each [100,200,300,500,1000,2000] as n}<option value={n}>{n} мс</option>{/each}</select></label>
       <p class="note">Пинг включает подключение и первый ответ MTProto. Дата обнаружения показывает, когда программа впервые увидела ссылку. Новые параметры проверки применятся при следующем запуске поиска.</p>
     {:else if tab===2}
-      <p class="note">Подойдут TXT, JSON, HTML, ссылка на файл GitHub или публичный канал t.me. Используй HTTPS.</p>
+      <p class="note">Добавь HTTPS-ссылку на TXT, JSON, HTML, файл GitHub или публичный канал t.me.</p>
+      <p class="note">«Уникальные» встречались только в этом источнике. «Рабочие» ответили при последней полной проверке. Кнопки здесь проверяют загрузку каталогов.</p>
       <form class="row providerForm" on:submit|preventDefault={addSource}>
         <input placeholder="Название" aria-label="Название источника" maxlength="40" bind:value={srcName}/>
         <input placeholder="https://…" aria-label="Адрес источника" maxlength="2048" bind:value={srcInput} required/>
@@ -348,12 +422,22 @@
       {#each s.sources as p,i (p.url)}
         <div class="setting provider">
           <label class="toggle"><input type="checkbox" aria-label={p.name} disabled={testing||running} bind:checked={p.enabled}/></label>
-          <div class="spacer"><b>{p.name}</b><small title={p.url}>{p.url}</small><small class:error={!!p.status&&p.status!=='Загрузка…'}>{p.status||(p.count!==undefined?p.count+' ссылок':'Ещё не проверяли')}</small></div>
+          <div class="spacer"><b>{p.name}</b><small title={p.url}>{p.url}</small>
+            <small class:error={!!p.status&&p.status!=='Загрузка…'}>{p.status||(p.count!==undefined?'Загружено · '+p.count:'Ещё не проверяли')}</small>
+            {#if p.stats}
+              <div class="feed-stats">
+                <span>Всего <b>{p.stats.found}</b></span>
+                <span>Уникальные <b>{p.stats.unique}</b></span>
+                <span class:answers={p.stats.working>0}>Рабочие <b>{p.stats.working} из {p.stats.checked}</b></span>
+                <span><Clock3 size={12}/>{when(p.stats.at)}</span>
+              </div>
+            {/if}
+          </div>
           <button class="icon" title="Проверить источник" aria-label="Проверить источник" disabled={testing||running} on:click={()=>trySources([p])}><RefreshCw size={16}/></button>
           <button class="icon" title="Удалить источник" aria-label="Удалить источник" disabled={testing||running} on:click={()=>s.sources=s.sources.filter((_,idx)=>idx!==i)}><Trash2 size={16}/></button>
         </div>
       {/each}
-      <div class="row btns"><button disabled={testing||running} on:click={()=>s.sources=[...s.sources,...defaults().sources.filter(a=>!s.sources.some(b=>a.url===b.url))]}><RotateCcw size={15}/>Вернуть стандартные</button>
+      <div class="row btns"><button disabled={testing||running} on:click={()=>s.sources=withDefaults(s.sources)}><RotateCcw size={15}/>Вернуть стандартные</button>
       <button class="soft" disabled={testing||running} on:click={()=>trySources(s.sources)}><RefreshCw size={15}/>Проверить все</button></div>
     {:else}
       <div class="about">
@@ -361,11 +445,13 @@
         <p>Опять ничего не работает? Сейчас посмотрим.</p>
         <small>Версия {version} · LeadER TV</small>
       </div>
-      <p class="note">Проверка отправляет запрос MTProto через публичные прокси. Их операторы видят твой IP и время подключения. Ответ подтверждает доступность на момент проверки. Ссылки, включая пароли SOCKS5, хранятся локально. Результаты для другой сети могут отличаться.</p>
+      <p class="note">Проверка отправляет запрос MTProto через публичные прокси. Их операторы видят твой IP и время подключения. Ответ подтверждает доступность на момент проверки. Профиль зашифрован на устройстве. Текстовый экспорт и QR-коды содержат полные ссылки, включая пароли SOCKS5.</p>
       <div class="row btns"><button class="soft" on:click={()=>go('site')}>leadertv.ru <ArrowUpRight size={15}/></button><button class="soft" on:click={()=>go('repo')}>Исходники <ExternalLink size={15}/></button><button class="soft" on:click={()=>go('release')}>GitHub Releases <Download size={15}/></button></div>
       <button class="credits" on:click={()=>go('geo')}>IP Geolocation by DB-IP · CC BY 4.0 · IPv4, декабрь 2026</button>
     {/if}
     <button class="primary full" disabled={installing} on:click={close}>Готово</button>
+  {:else if modal==='backup'}
+    <BackupPanel state={s} bind:busy={backupBusy} finish={finishBackup} back={()=>settings()}/>
   {:else if modal==='support'}
     <div class="about"><HeartHandshake size={42} color="var(--accent)"/><h3>Поддержать на дошик и пиво</h3><p>Спасибо, что помогаешь развивать LTV TGProxy!</p></div>
     <button class="primary full" on:click={()=>go('boosty')}><Heart size={18}/>Поддержать на Boosty <ArrowUpRight size={17}/></button>
@@ -385,7 +471,7 @@
     <div class="setting">Последний ответ <strong>{current.lastGood?when(current.lastGood):'Пока нет'}</strong></div>
     <div class="setting">Успешные проверки <strong>{current.history.filter(Boolean).length} из {current.history.length}</strong></div>
     <label class="setting">Название<input placeholder="Например, Домашний" maxlength="48" bind:value={draft}/></label>
-    {#if current.manual}<button class="error" on:click={removeManual}><Trash2 size={16}/>Удалить из списка и избранного</button>{/if}
+    {#if current.manual}<button class="error" disabled={running} on:click={removeManual}><Trash2 size={16}/>Удалить из списка и избранного</button>{/if}
     <button class="primary full" on:click={changeName}><Check size={17}/>Сохранить</button>
   {:else if modal==='add'}
     <h2>{favs?'Импорт избранного':'Добавить прокси'}</h2>
@@ -395,7 +481,7 @@
   {:else if modal==='clear'}
     <h2>Очистить избранное?</h2>
     <p class="note">Уберу звёздочки со всех сохранённых прокси. Общий список останется.</p>
-    <div class="row btns"><button class="soft" on:click={close}>Отмена</button><button class="primary" on:click={()=>{s.rows.forEach(r=>r.favorite=false);s.rows=s.rows;close()}}>Очистить</button></div>
+    <div class="row btns"><button class="soft" on:click={close}>Отмена</button><button class="primary" on:click={()=>{s.rows.forEach(r=>r.favorite=false);pruneFavorites();close()}}>Очистить</button></div>
   {/if}
   {#if toast}<div class="toast" role="status">{toast}</div>{/if}
 </dialog>

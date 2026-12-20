@@ -13,7 +13,7 @@ use url::Url;
 const LIMIT: usize = 4 * 1024 * 1024;
 static LINKS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-    r#"(?i)\b(?:tg://|(?:https?://)?(?:t\.me|telegram\.me|telegram\.dog)/)(?:proxy|socks)\?[^\s<>"'\\#]+"#
+    r#"(?i)\b(?:tg://|(?:https?://)?(?:t\.me|telegram\.me|telegram\.dog)/)(?:proxy|socks)\?[^\s<>"'\\#|]+"#
 ).unwrap()
 });
 
@@ -178,9 +178,14 @@ impl Proxy {
         if s.len() > 2400 {
             return None;
         }
-        let (prefix, args) = s
-            .trim_end_matches(['.', ',', ';', ')', ']'])
-            .split_once('?')?;
+        let (prefix, args) = s.split_once('?')?;
+        // A final dot can be part of a SOCKS password, including a canonical
+        // link saved in the profile. Do not silently change credentials.
+        let args = if args.rsplit('&').next()?.starts_with("pass=") {
+            args
+        } else {
+            args.trim_end_matches(['.', ',', ';', ')', ']'])
+        };
         let normalized = prefix.to_ascii_lowercase();
         let scheme = normalized
             .trim_start_matches("https://")
@@ -276,7 +281,6 @@ pub fn parse_text(text: String) -> Result<Vec<Proxy>, String> {
     }
 }
 
-#[tauri::command]
 pub async fn source(url: String) -> Result<Vec<Proxy>, String> {
     tokio::time::timeout(Duration::from_secs(18), download(&url))
         .await
@@ -304,11 +308,18 @@ async fn download(url: &str) -> Result<Vec<Proxy>, String> {
             .user_agent(concat!("LTV-TGProxy/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|_| "Ошибка HTTP")?;
-        let mut r = client
-            .get(u.clone())
-            .send()
-            .await
-            .map_err(|_| "Нет соединения с источником")?;
+        // Keep retries within the same overall timeout and pinned public address.
+        let mut attempt = 0;
+        let mut r = loop {
+            attempt += 1;
+            match client.get(u.clone()).send().await {
+                Ok(r) if attempt < 3 && matches!(r.status().as_u16(), 408 | 500 | 502..=504) => {}
+                Ok(r) => break r,
+                Err(e) if attempt < 3 && (e.is_connect() || e.is_timeout()) => {}
+                Err(_) => return Err("Нет соединения с источником".into()),
+            }
+            tokio::time::sleep(Duration::from_millis(250 * attempt)).await;
+        };
         if r.status().is_redirection() {
             u = u
                 .join(
@@ -338,6 +349,46 @@ async fn download(url: &str) -> Result<Vec<Proxy>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "Downloads the public catalogs without connecting to any proxy"]
+    async fn public_catalogs() {
+        let sources: Vec<Value> = serde_json::from_str(include_str!("../../src/sources.json")).unwrap();
+        let mut unique = HashSet::new();
+        let mut failed = vec![];
+        for src in sources {
+            let name = src["name"].as_str().unwrap();
+            match source(src["url"].as_str().unwrap().into()).await {
+                Ok(items) => {
+                    let before = unique.len();
+                    let count = items.len();
+                    unique.extend(items.into_iter().map(|p| p.link));
+                    println!("{name}: {count} links, {} new", unique.len() - before);
+                }
+                Err(e) => failed.push(format!("{name}: {e}")),
+            }
+        }
+        println!("{} distinct links", unique.len());
+        assert!(failed.is_empty(), "{}", failed.join(", "));
+    }
+
+    #[test]
+    fn canonical_password_survives_round_trip() {
+        let link = "https://t.me/socks?server=node.example&port=1080&user=test&pass=test.";
+        let p = Proxy::parse(link).unwrap();
+        assert_eq!(p.link, link);
+        assert_eq!(p.pass, "test.");
+    }
+
+    #[test]
+    fn link_with_feed_timestamp() {
+        let text = "tg://proxy?server=node.example&port=443&secret=00000000000000000000000000000000|2026-12-19T14:31:32\nhttps://t.me/socks?server=test.example&port=1080&pass=a%7Cb";
+        let rows = parse_text(text.into()).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].host, "node.example");
+        assert_eq!(rows[1].pass, "a|b");
+    }
+
     #[test]
     fn no_private() {
         for bad in [
